@@ -1,0 +1,32 @@
+[project]
+name = "sandbox_network_egress"
+version = "0.1.0"
+entry = "main.py"
+
+[printer]
+name = "bambu_p1s"
+bed = [256.0, 256.0, 256.0]
+nozzle = 0.4
+min_wall = 0.8
+layer_height = 0.2
+
+[material]
+default = "PLA"
+
+[material.profiles.PLA]
+tight = 0.10
+slip = 0.20
+loose = 0.35
+min_wall = 0.8
+
+[configs]
+default = "default"
+
+[export]
+default_format = "3mf"
+plate_gap = 5.0
+part_spacing = 4.0
+
+[sandbox]
+cpu_timeout_secs = 10
+max_memory_mb = 512

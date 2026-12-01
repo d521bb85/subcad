@@ -1,0 +1,5 @@
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('corrupt step'),'2;1');
+DATA;
+#1 = MANIFOLD_SOLID_BREP('broken', #99999);

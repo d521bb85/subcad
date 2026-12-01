@@ -1,0 +1,39 @@
+[project]
+name = "subcad-e2e"
+version = "0.1.0"
+description = "Opaque-box E2E test suite for subcad"
+requires-python = ">=3.11"
+dependencies = ["pytest"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["."]
+pythonpath = ["."]
+norecursedirs = [
+    ".venv",
+    ".git",
+    "fixtures",
+    "harness",
+    "__pycache__",
+    ".pytest_cache",
+]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = [
+    "--strict-markers",
+    "--strict-config",
+    "-ra",
+]
+markers = [
+    "tier1: Tier 1 category-partition happy-path E2E tests",
+    "tier2: Tier 2 boundary value and negative E2E tests",
+    "tier3: Tier 3 pairwise cross-feature combination E2E tests",
+    "tier4: Tier 4 real-world FDM application workload scenarios",
+    "desktop: Tests requiring subcad-desktop GUI / --e2e-port bridge",
+    "sandbox: Tests exercising OS-level sandbox containment",
+    "self_test: Offline unit tests for the E2E harness and validators",
+]
