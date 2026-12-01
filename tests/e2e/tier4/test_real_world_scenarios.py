@@ -1095,7 +1095,7 @@ def make_asm():
 
     sec_png = proj / "gopro_sec.png"
     res_rnd = cli.run(
-        ["render", "--views", "front", "--section", "x=0", "--out", str(sec_png), "--dir", str(proj), "--json"],
+        ["render", "--views", "iso,front", "--section", "x=0", "--out", str(sec_png), "--dir", str(proj), "--json"],
         cwd=proj,
     )
     assert_exit_code(res_rnd, EXIT_OK)

@@ -258,7 +258,7 @@ fn starter_gitignore() -> &'static str {
     STARTER_GITIGNORE
 }
 
-const STARTER_MAIN_PY: &str = r##"from build123d import Align, Box, BuildPart, SortBy
+const STARTER_MAIN_PY: &str = r##"from build123d import Align, Axis, Box, BuildPart
 from subcad import part, tag_face, tol
 
 
@@ -278,8 +278,8 @@ def base_plate():
     _clearance = tol.slip
     with BuildPart() as bp:
         Box(width, depth, height, align=(Align.CENTER, Align.CENTER, Align.MIN))
-        tag_face(bp.faces().sort_by(SortBy.Z)[-1], "top_mount")
-        tag_face(bp.faces().sort_by(SortBy.Z)[0], "bed_bottom")
+        tag_face(bp.faces().sort_by(Axis.Z)[-1], "top_mount")
+        tag_face(bp.faces().sort_by(Axis.Z)[0], "bed_bottom")
     return bp.part
 "##;
 

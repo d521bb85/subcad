@@ -17,6 +17,7 @@ import signal
 import socket
 import sys
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
+BUILD_FAILED = -32001
 
 _BUILD123D_VERSION: str | None = None
 
@@ -207,12 +209,7 @@ def handle_request(raw_line: str, state: WorkerState) -> str | None:
     if method == "build":
         if not has_id:
             return None
-        return _make_error_response(
-            req_id,
-            METHOD_NOT_FOUND,
-            "Method 'build' is not implemented yet (planned for M1.5)",
-            "NOT_IMPLEMENTED",
-        )
+        return _handle_build_request(req_id, params, state)
 
     if not has_id:
         return None
@@ -222,6 +219,76 @@ def handle_request(raw_line: str, state: WorkerState) -> str | None:
         f"Method not found: {method}",
         "METHOD_NOT_FOUND",
     )
+
+
+def _handle_build_request(req_id: Any, params: dict[str, Any], state: WorkerState) -> str:
+    raw_project_dir = params.get("project_dir")
+    if raw_project_dir is not None and not isinstance(raw_project_dir, str):
+        return _make_error_response(
+            req_id,
+            INVALID_PARAMS,
+            "Invalid params: 'project_dir' must be a string",
+            "INVALID_PARAMS",
+        )
+
+    config = params.get("config")
+    if config is not None and not isinstance(config, str):
+        return _make_error_response(
+            req_id,
+            INVALID_PARAMS,
+            "Invalid params: 'config' must be a string or null",
+            "INVALID_PARAMS",
+        )
+
+    cad_toml = params.get("cad_toml")
+    if cad_toml is not None and not isinstance(cad_toml, dict):
+        return _make_error_response(
+            req_id,
+            INVALID_PARAMS,
+            "Invalid params: 'cad_toml' must be an object or null",
+            "INVALID_PARAMS",
+        )
+
+    target_dir = raw_project_dir if raw_project_dir else state.project_dir
+
+    try:
+        from .build_engine import BuildFailure, build_project
+    except Exception as exc:
+        return _make_error_response(
+            req_id,
+            BUILD_FAILED,
+            f"Failed to import build_engine: {exc}",
+            "BUILD_ERROR",
+            traceback_text=traceback.format_exc(),
+        )
+
+    try:
+        result = build_project(
+            project_dir=target_dir,
+            config=config,
+            cad_toml=cad_toml,
+        )
+    except BuildFailure as exc:
+        return _make_error_response(
+            req_id,
+            BUILD_FAILED,
+            exc.message,
+            exc.code,
+            file=exc.file,
+            line=exc.line,
+            traceback_text=exc.traceback_text,
+        )
+    except Exception as exc:
+        msg = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        return _make_error_response(
+            req_id,
+            BUILD_FAILED,
+            msg,
+            "BUILD_ERROR",
+            traceback_text=traceback.format_exc(),
+        )
+
+    return _make_result_response(req_id, result)
 
 
 def _install_signal_handlers(state: WorkerState) -> None:
@@ -649,42 +716,48 @@ def serve_named_pipe(pipe_name: str, state: WorkerState) -> int:
 
 def serve_stdio(state: WorkerState) -> int:
     stdin_buf = sys.stdin.buffer
-    stdout_buf = sys.stdout.buffer
-    while not state.should_stop():
-        raw = stdin_buf.readline(MAX_RPC_FRAME_BYTES + 1)
-        if not raw:
-            break
-        oversized = len(raw) > MAX_RPC_FRAME_BYTES and not raw.endswith(b"\n")
-        if oversized:
-            while True:
-                rest = stdin_buf.readline(65536)
-                if not rest or rest.endswith(b"\n"):
-                    break
-        line_bytes = raw.rstrip(b"\r\n")
-        if not line_bytes.strip():
-            continue
-        if oversized or len(line_bytes) > MAX_RPC_FRAME_BYTES:
-            resp = _make_error_response(
-                None,
-                INVALID_REQUEST,
-                f"Request frame exceeds {MAX_RPC_FRAME_BYTES} bytes",
-                "INVALID_REQUEST",
-            )
-        else:
-            try:
-                raw_line = line_bytes.decode("utf-8")
-            except UnicodeDecodeError as exc:
+    rpc_fd = os.dup(1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    stdout_buf = os.fdopen(rpc_fd, "wb")
+    try:
+        while not state.should_stop():
+            raw = stdin_buf.readline(MAX_RPC_FRAME_BYTES + 1)
+            if not raw:
+                break
+            oversized = len(raw) > MAX_RPC_FRAME_BYTES and not raw.endswith(b"\n")
+            if oversized:
+                while True:
+                    rest = stdin_buf.readline(65536)
+                    if not rest or rest.endswith(b"\n"):
+                        break
+            line_bytes = raw.rstrip(b"\r\n")
+            if not line_bytes.strip():
+                continue
+            if oversized or len(line_bytes) > MAX_RPC_FRAME_BYTES:
                 resp = _make_error_response(
                     None,
-                    PARSE_ERROR,
-                    f"Invalid UTF-8 in request: {exc}",
-                    "PARSE_ERROR",
+                    INVALID_REQUEST,
+                    f"Request frame exceeds {MAX_RPC_FRAME_BYTES} bytes",
+                    "INVALID_REQUEST",
                 )
             else:
-                resp = handle_request(raw_line, state)
-        if resp is not None:
-            stdout_buf.write(resp.encode("utf-8") + b"\n")
-            stdout_buf.flush()
+                try:
+                    raw_line = line_bytes.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    resp = _make_error_response(
+                        None,
+                        PARSE_ERROR,
+                        f"Invalid UTF-8 in request: {exc}",
+                        "PARSE_ERROR",
+                    )
+                else:
+                    resp = handle_request(raw_line, state)
+            if resp is not None:
+                stdout_buf.write(resp.encode("utf-8") + b"\n")
+                stdout_buf.flush()
+    finally:
+        stdout_buf.close()
     return 0
 
 

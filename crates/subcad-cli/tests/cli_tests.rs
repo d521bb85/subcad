@@ -183,7 +183,6 @@ fn cli_help_and_version_exit_0() {
 #[test]
 fn cli_stub_subcommands_parse_flags_and_return_not_implemented() {
     let cases: &[&[&str]] = &[
-        &["build", "--config", "open", "--json"],
         &["inspect", "assets/part.step", "--json"],
         &["check", "--sweep-joints", "--sweep-steps", "12", "--json"],
         &[
@@ -218,4 +217,107 @@ fn cli_stub_subcommands_parse_flags_and_return_not_implemented() {
         assert_eq!(v["ok"], false, "for {args:?}");
         assert_eq!(v["error"]["code"], "NOT_IMPLEMENTED", "for {args:?}");
     }
+}
+
+#[test]
+fn cli_build_missing_cad_toml_exits_1() {
+    let tmp = TempDir::new().unwrap();
+    let out = run_subcad(&["build", "--dir", tmp.path().to_str().unwrap(), "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let v = parse_stdout_json(&out);
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["command"], "build");
+    assert_eq!(v["error"]["code"], "CONFIG_ERROR");
+    assert_eq!(v["error"]["file"], "cad.toml");
+}
+
+#[test]
+fn cli_build_malformed_and_invalid_cad_toml_exits_2() {
+    let tmp = TempDir::new().unwrap();
+    let proj = tmp.path().join("bad_toml");
+    fs::create_dir_all(&proj).unwrap();
+    fs::write(proj.join("cad.toml"), "[printer\nbed = [1, 2\n").unwrap();
+
+    let out = run_subcad(&["build", "--dir", proj.to_str().unwrap(), "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let v = parse_stdout_json(&out);
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["command"], "build");
+    assert_eq!(v["error"]["code"], "CONFIG_ERROR");
+    assert_eq!(v["error"]["file"], "cad.toml");
+    assert!(v["error"]["line"].is_u64());
+
+    fs::write(
+        proj.join("cad.toml"),
+        "[project]\nname = \"bad\"\n[sandbox]\ncpu_timeout_secs = 0\n",
+    )
+    .unwrap();
+    let out2 = run_subcad(&["build", "--dir", proj.to_str().unwrap(), "--json"]);
+    assert_eq!(out2.status.code(), Some(2));
+    let v2 = parse_stdout_json(&out2);
+    assert_eq!(v2["ok"], false);
+    assert_eq!(v2["error"]["code"], "CONFIG_ERROR");
+}
+
+#[test]
+fn cli_build_missing_entry_exits_1() {
+    let tmp = TempDir::new().unwrap();
+    let proj = tmp.path().join("missing_entry");
+    fs::create_dir_all(&proj).unwrap();
+    fs::write(
+        proj.join("cad.toml"),
+        "[project]\nname = \"missing_entry\"\nentry = \"missing.py\"\n",
+    )
+    .unwrap();
+
+    let out = run_subcad(&["build", "--dir", proj.to_str().unwrap(), "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let v = parse_stdout_json(&out);
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["command"], "build");
+    assert_eq!(v["error"]["code"], "NOT_FOUND");
+    assert_eq!(v["error"]["file"], "missing.py");
+}
+
+#[test]
+fn cli_build_invalid_dir_and_unknown_flag_exit_2() {
+    let tmp = TempDir::new().unwrap();
+    let nonexistent = tmp.path().join("no_such_dir");
+    let out_missing = run_subcad(&["build", "--dir", nonexistent.to_str().unwrap(), "--json"]);
+    assert_eq!(out_missing.status.code(), Some(2));
+    let v_missing = parse_stdout_json(&out_missing);
+    assert_eq!(v_missing["error"]["code"], "NOT_FOUND");
+
+    let file_path = tmp.path().join("not_a_dir.txt");
+    fs::write(&file_path, "hi").unwrap();
+    let out_file = run_subcad(&["build", "--dir", file_path.to_str().unwrap(), "--json"]);
+    assert_eq!(out_file.status.code(), Some(2));
+    let v_file = parse_stdout_json(&out_file);
+    assert_eq!(v_file["error"]["code"], "INVALID_TARGET");
+
+    let out_flag = run_subcad(&["build", "--unknown-flag", "--json"]);
+    assert_eq!(out_flag.status.code(), Some(2));
+    let v_flag = parse_stdout_json(&out_flag);
+    assert_eq!(v_flag["command"], "build");
+    assert_eq!(v_flag["error"]["code"], "CLI_USAGE_ERROR");
+}
+
+#[test]
+fn cli_build_invalid_uv_env_exits_1() {
+    let tmp = TempDir::new().unwrap();
+    let proj = tmp.path().join("uv_fail_proj");
+    let init_out = run_subcad(&["init", proj.to_str().unwrap(), "--json"]);
+    assert_eq!(init_out.status.code(), Some(0));
+
+    let out = Command::new(subcad_bin())
+        .args(["build", "--dir", proj.to_str().unwrap(), "--json"])
+        .env("SUBCAD_UV_BIN", "/nonexistent/subcad_missing_uv_bin")
+        .env("SUBCAD_DATA_DIR", tmp.path().join("empty_data_dir"))
+        .output()
+        .expect("failed to execute subcad binary");
+    assert_eq!(out.status.code(), Some(1));
+    let v = parse_stdout_json(&out);
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["command"], "build");
+    assert_eq!(v["error"]["code"], "WORKER_ERROR");
 }

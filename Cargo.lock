@@ -589,6 +589,7 @@ dependencies = [
  "serde",
  "serde_json",
  "subcad-core",
+ "subcad-worker-host",
  "tempfile",
 ]
 
