@@ -1,4 +1,4 @@
-from build123d import Align, Axis, Box, BuildPart, Compound, Locations, RevoluteJoint
+from build123d import Align, Axis, Box, BuildPart, Compound, Locations, RevoluteJoint, RigidJoint
 from subcad import assembly, part
 
 
@@ -21,7 +21,7 @@ def build_arm():
         # Arm [-15,10] x [5,15] x [10,20]: clean at 0 deg (y in [5,15], pillar at y in [-20,-2]), collides around 90 deg
         with Locations((-2.5, 10.0, 10.0)):
             Box(25.0, 10.0, 10.0, align=(Align.CENTER, Align.CENTER, Align.MIN))
-        RevoluteJoint("swing", axis=Axis((10.0, 10.0, 15.0), (0.0, 0.0, 1.0)), angular_range=(0.0, 180.0))
+        RigidJoint("swing", joint_location=Axis((10.0, 10.0, 15.0), (0.0, 0.0, 1.0)).location)
     return p.part
 
 

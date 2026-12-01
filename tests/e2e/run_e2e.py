@@ -8,6 +8,7 @@ import glob
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 _E2E_DIR = Path(__file__).resolve().parent
 _REEXEC_ENV = "_SUBCAD_E2E_REEXEC"
+_NODEID_RE = re.compile(r"^[^\s:]+\.py::.+$")
 
 
 def _find_uv() -> Optional[str]:
@@ -54,11 +56,12 @@ def _maybe_reexec() -> None:
     if os.environ.get(_REEXEC_ENV) == "1":
         return
 
+    venv_dir = _E2E_DIR / ".venv"
     venv_py = (
-        _E2E_DIR / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     )
     if venv_py.is_file() and os.access(venv_py, os.X_OK):
-        if os.path.realpath(str(venv_py)) != os.path.realpath(sys.executable):
+        if Path(sys.prefix).resolve() != venv_dir.resolve():
             os.environ[_REEXEC_ENV] = "1"
             os.execv(str(venv_py), [str(venv_py), str(Path(__file__).resolve()), *sys.argv[1:]])
 
@@ -263,6 +266,19 @@ def _parse_junit_report(junit_path: Path, duration_secs: float) -> Tuple[Dict[st
     return summary, tests
 
 
+def _extract_nodeids(stdout: str) -> List[str]:
+    nodeids: List[str] = []
+    for ln in stdout.splitlines():
+        stripped = ln.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("="):
+            break
+        if _NODEID_RE.match(stripped):
+            nodeids.append(stripped)
+    return nodeids
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     _maybe_reexec()
 
@@ -299,11 +315,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             encoding="utf-8",
             errors="replace",
         )
-        nodeids = [
-            ln.strip()
-            for ln in proc.stdout.splitlines()
-            if ln.strip() and "::" in ln and not ln.startswith("=")
-        ]
+        nodeids = _extract_nodeids(proc.stdout)
         exit_code = 0 if proc.returncode == 0 and len(nodeids) > 0 else (1 if proc.returncode == 1 else 2)
         if args.json:
             payload = {

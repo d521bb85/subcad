@@ -10,6 +10,7 @@ import stat
 import struct
 import subprocess
 import sys
+import time
 import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
@@ -1078,6 +1079,104 @@ def test_fixtures_completeness_syntax_and_assets() -> None:
         with pytest.raises(ValidationError):
             validator(assets / bad_fn)
 
+    # Pure-AST static check: verify RigidJoint child pairing on .connect_to(...) calls
+    joint_classes = {"RigidJoint", "RevoluteJoint", "LinearJoint", "CylindricalJoint"}
+    checked_connects = 0
+
+    def _extract_joint_subscript(node: ast.AST) -> tuple[str, str] | None:
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "joints"
+            and isinstance(node.value.value, ast.Name)
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, str)
+        ):
+            return node.value.value.id, node.slice.value
+        return None
+
+    for pyf in py_files:
+        tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
+        func_joints: dict[str, dict[str, tuple[str, ast.Call]]] = {}
+        func_defs: list[ast.FunctionDef] = [
+            n for n in tree.body if isinstance(n, ast.FunctionDef)
+        ]
+        for fn in func_defs:
+            jmap: dict[str, tuple[str, ast.Call]] = {}
+            for node in ast.walk(fn):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in joint_classes
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                ):
+                    jmap[node.args[0].value] = (node.func.id, node)
+            func_joints[fn.name] = jmap
+
+        for fn in func_defs:
+            var_to_fn: dict[str, str] = {}
+            for node in ast.walk(fn):
+                if (
+                    isinstance(node, ast.Assign)
+                    and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                ):
+                    var_to_fn[node.targets[0].id] = node.value.func.id
+
+            for node in ast.walk(fn):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "connect_to"
+                ):
+                    parent_ref = _extract_joint_subscript(node.func.value)
+                    assert parent_ref is not None, (
+                        f"{pyf}:{node.lineno}: unexpected .connect_to receiver"
+                    )
+                    assert node.args, f"{pyf}:{node.lineno}: .connect_to missing child joint arg"
+                    child_ref = _extract_joint_subscript(node.args[0])
+                    assert child_ref is not None, (
+                        f"{pyf}:{node.lineno}: unexpected .connect_to child arg"
+                    )
+
+                    parent_var, parent_jname = parent_ref
+                    child_var, child_jname = child_ref
+                    assert parent_var in var_to_fn and child_var in var_to_fn, (
+                        f"{pyf}:{node.lineno}: unresolved part var in .connect_to"
+                    )
+                    parent_fn = var_to_fn[parent_var]
+                    child_fn = var_to_fn[child_var]
+                    assert parent_jname in func_joints.get(parent_fn, {}), (
+                        f"{pyf}:{node.lineno}: {parent_fn} missing joint {parent_jname!r}"
+                    )
+                    assert child_jname in func_joints.get(child_fn, {}), (
+                        f"{pyf}:{node.lineno}: {child_fn} missing joint {child_jname!r}"
+                    )
+
+                    parent_kind, _ = func_joints[parent_fn][parent_jname]
+                    child_kind, child_call = func_joints[child_fn][child_jname]
+                    assert child_kind == "RigidJoint", (
+                        f"{pyf}:{node.lineno}: child joint {child_fn}.{child_jname!r} "
+                        f"must be RigidJoint for build123d connect_to(), got {child_kind}"
+                    )
+                    if parent_kind == "LinearJoint":
+                        for kw in child_call.keywords:
+                            if kw.arg == "joint_location":
+                                assert not (
+                                    isinstance(kw.value, ast.Attribute)
+                                    and kw.value.attr == "location"
+                                ), (
+                                    f"{pyf}:{child_call.lineno}: LinearJoint child RigidJoint "
+                                    "must use identity-rotation Location(...), not Axis(...).location"
+                                )
+                    checked_connects += 1
+
+    assert checked_connects >= 6
+
 
 # ---------------------------------------------------------------------------
 # 6. Regression Tests (Challenger Verification Findings)
@@ -1344,6 +1443,92 @@ def test_3mf_regressions(tmp_path: Path) -> None:
     with pytest.raises(ValidationError):
         validate_3mf(p_both)
 
+    # 8. External sub-model (p:path) unit enforcement
+    def _write_submodel_3mf(out_path: Path, sub_unit: str) -> None:
+        content_types = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>'
+            '<Default Extension="config" ContentType="text/plain"/>'
+            "</Types>"
+        )
+        rels = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Target="/3D/3dmodel.model" Id="rel-1" '
+            'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>'
+            "</Relationships>"
+        )
+        root_model = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<model unit="millimeter" '
+            'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
+            'xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">'
+            "<resources>"
+            '<object id="1" type="model" name="asm" p:UUID="11111111-1111-4111-8111-111111111111">'
+            "<components>"
+            '<component objectid="1" p:path="/3D/Objects/sub.model" p:UUID="44444444-4444-4444-8444-444444444444"/>'
+            "</components></object></resources>"
+            '<build p:UUID="00000000-0000-4000-8000-000000000001">'
+            '<item objectid="1" p:UUID="22222222-2222-4222-8222-222222222222" printable="1"/>'
+            "</build></model>"
+        )
+        sub_model = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<model unit="{sub_unit}" '
+            'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
+            'xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">'
+            "<resources>"
+            '<object id="1" type="model" name="part_a" p:UUID="55555555-5555-4555-8555-555555555555">'
+            "<mesh><vertices>"
+            '<vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/>'
+            '<vertex x="0" y="10" z="0"/><vertex x="0" y="0" z="10"/>'
+            "</vertices><triangles>"
+            '<triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/>'
+            '<triangle v1="1" v2="2" v3="3"/><triangle v1="2" v2="0" v3="3"/>'
+            "</triangles></mesh></object></resources>"
+            '<build p:UUID="66666666-6666-4666-8666-666666666666"/>'
+            "</model>"
+        )
+        orca_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<config><object id="1"><metadata key="name" value="part_a"/>'
+            '<part id="1" subtype="normal_part"><metadata key="name" value="part_a"/>'
+            '<metadata key="extruder" value="1"/></part></object>'
+            '<plate><metadata key="plater_id" value="1"/></plate></config>'
+        )
+        project_json = json.dumps({"filament_colour": ["#2B6CB0"], "filament_type": ["PLA"]})
+        prusa_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<model_config><object id="1" instances_count="1">'
+            '<metadata type="object" key="name" value="part_a"/>'
+            '<volume firstid="0" lastid="3">'
+            '<metadata type="volume" key="name" value="part_a"/>'
+            '<metadata type="volume" key="extruder" value="1"/>'
+            '<metadata type="volume" key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>'
+            "</volume></object></model_config>"
+        )
+        with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", content_types)
+            zf.writestr("_rels/.rels", rels)
+            zf.writestr("3D/3dmodel.model", root_model)
+            zf.writestr("3D/Objects/sub.model", sub_model)
+            zf.writestr("Metadata/model_settings.config", orca_xml)
+            zf.writestr("Metadata/project_settings.config", project_json)
+            zf.writestr("Metadata/Slic3r_PE_model.config", prusa_xml)
+
+    p_sub_ok = tmp_path / "submodel_mm.3mf"
+    _write_submodel_3mf(p_sub_ok, "millimeter")
+    sub_info = validate_3mf(p_sub_ok, expected_parts=["part_a"])
+    assert sub_info.unit == "millimeter"
+    assert sub_info.total_triangles == 4
+
+    p_sub_inch = tmp_path / "submodel_inch.3mf"
+    _write_submodel_3mf(p_sub_inch, "inch")
+    with pytest.raises(ValidationError):
+        validate_3mf(p_sub_inch)
+
 
 def test_scene_json_regressions(tmp_path: Path) -> None:
     meshes_dir = tmp_path / "meshes"
@@ -1543,6 +1728,14 @@ def test_scene_json_regressions(tmp_path: Path) -> None:
     f_rm_noisy.write_text(json.dumps(d_rm_noisy), encoding="utf-8")
     validate_scene_json(f_rm_noisy, check_meshes=True)
 
+    # 11. Zero normal in semantic_tags must be rejected
+    d_zero_norm = _valid_scene_dict()
+    d_zero_norm["parts"][0]["semantic_tags"][0]["normal"] = [0.0, 0.0, 0.0]
+    f_zero_norm = tmp_path / "scene_zero_tag_normal.json"
+    f_zero_norm.write_text(json.dumps(d_zero_norm), encoding="utf-8")
+    with pytest.raises(ValidationError):
+        validate_scene_json(f_zero_norm, check_meshes=False)
+
 
 def test_png_regressions(tmp_path: Path) -> None:
     w, h = 64, 64
@@ -1677,8 +1870,51 @@ def test_png_regressions(tmp_path: Path) -> None:
     )
     assert validate_png(p_consec_idat).width == w
 
+    # 8. Forged huge IHDR dimensions with tiny IDAT must fail fast without OOM (interlace=0 & 1)
+    tiny_idat = zlib.compress(b"\x00\x00\x00\x00")
+    for interlace_mode in (0, 1):
+        forged_ihdr = struct.pack(">IIBBBBB", 100000, 100000, 8, 2, 0, 0, interlace_mode)
+        p_forged = tmp_path / f"forged_ihdr_i{interlace_mode}.png"
+        p_forged.write_bytes(
+            b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", forged_ihdr)
+            + _png_chunk(b"IDAT", tiny_idat)
+            + _png_chunk(b"IEND", b"")
+        )
+        t_start = time.monotonic()
+        with pytest.raises(ValidationError):
+            validate_png(p_forged)
+        assert time.monotonic() - t_start < 0.5
 
-def test_step_stl_comments_scmb_and_asset_regressions(tmp_path: Path) -> None:
+    # 9. PLTE chunk forbidden for color_type in (0, 4)
+    ihdr_g = struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0)
+    idat_g = zlib.compress(b"".join(b"\x00" + (b"\x20\xe0" * (w // 2)) for _ in range(h)))
+    p_g_plte = tmp_path / "gray_plte.png"
+    p_g_plte.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr_g)
+        + _png_chunk(b"PLTE", plte_data)
+        + _png_chunk(b"IDAT", idat_g)
+        + _png_chunk(b"IEND", b"")
+    )
+    with pytest.raises(ValidationError):
+        validate_png(p_g_plte)
+
+    p_ga_plte = tmp_path / "ga_plte.png"
+    p_ga_plte.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr_ga)
+        + _png_chunk(b"PLTE", plte_data)
+        + _png_chunk(b"IDAT", idat_ga)
+        + _png_chunk(b"IEND", b"")
+    )
+    with pytest.raises(ValidationError):
+        validate_png(p_ga_plte)
+
+
+def test_step_stl_comments_scmb_and_asset_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # 1. STEP string literals containing /* and */
     step_str = tmp_path / "str_comments.step"
     step_str.write_text(
@@ -1820,6 +2056,18 @@ def test_step_stl_comments_scmb_and_asset_regressions(tmp_path: Path) -> None:
     with pytest.raises(ValidationError):
         validate_comments_json(cfile, check_screenshots=False)
 
+    # Relative Path("comments.json") from inside .cad/ must resolve proj_root to tmp_path
+    shots_dir = cad_dir / "comment_shots"
+    shots_dir.mkdir(parents=True, exist_ok=True)
+    px = [((220, 20, 20) if i % 2 else (40, 40, 200)) for i in range(64 * 64)]
+    png_bytes = _encode_png(64, 64, px)
+    (shots_dir / "comment_1.png").write_bytes(png_bytes)
+    (shots_dir / "comment_2.png").write_bytes(png_bytes)
+    cfile.write_text(json.dumps(_valid_comments_dict()), encoding="utf-8")
+    monkeypatch.chdir(cad_dir)
+    rel_parsed = validate_comments_json(Path("comments.json"), check_screenshots=True)
+    assert len(rel_parsed["comments"]) == 2
+
     # 5. SCMB allow_empty=True rejects orphaned vertices, accepts 0 vertices + 0 indices
     orphan_scmb = tmp_path / "orphan.bin"
     orphan_scmb.write_bytes(_build_scmb_bytes(indices=[], face_ids=[], dfm_flags=[]))
@@ -1844,3 +2092,89 @@ def test_step_stl_comments_scmb_and_asset_regressions(tmp_path: Path) -> None:
         b_b = (gen_b / fn).read_bytes()
         b_disk = (_FIXTURES_DIR / "assets" / fn).read_bytes()
         assert b_a == b_b == b_disk, f"Non-deterministic asset bytes for {fn}"
+
+
+def test_run_e2e_regressions(tmp_path: Path) -> None:
+    # 1. Offline .venv re-exec from base interpreter with UV_OFFLINE=1 and empty UV_CACHE_DIR
+    base_dir = Path(sys.base_prefix)
+    if os.name == "nt":
+        base_py = base_dir / "Scripts" / "python.exe"
+    else:
+        base_py = base_dir / "bin" / "python3"
+        if not base_py.exists():
+            base_py = base_dir / "bin" / "python"
+    assert base_py.is_file(), f"Missing base interpreter at {base_py}"
+
+    env = os.environ.copy()
+    env.pop("_SUBCAD_E2E_REEXEC", None)
+    env["UV_OFFLINE"] = "1"
+    env["UV_CACHE_DIR"] = str(tmp_path / "empty_uv_cache")
+    proc = subprocess.run(
+        [str(base_py), str(_E2E_ROOT / "run_e2e.py"), "--self-test", "--list", "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+    listed = json.loads(proc.stdout)
+    assert listed["ok"] is True
+    assert listed["count"] >= 68
+
+    # 2. _extract_nodeids excludes pytest warning lines containing '::' and stops at '=' summary
+    synthetic_stdout = (
+        "self_test/test_harness_contracts.py:10: UserWarning: std::vector note\n"
+        "self_test/test_x.py:10: UserWarning: see foo.py::bar for details\n"
+        "self_test/test_harness_contracts.py::test_alpha\n"
+        "self_test/test_harness_contracts.py::test_param[a::b 1]\n"
+        "\n"
+        "=== warnings summary ===\n"
+        "self_test/test_fake.py::should_not_appear\n"
+        "2 tests collected in 0.01s\n"
+    )
+    extracted = run_e2e._extract_nodeids(synthetic_stdout)
+    assert extracted == [
+        "self_test/test_harness_contracts.py::test_alpha",
+        "self_test/test_harness_contracts.py::test_param[a::b 1]",
+    ]
+
+
+def test_project_factory_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Control characters and quotes in generate_cad_toml values
+    weird_name = 'proj\n\r\t\b\f\x00\x1f\x7f"\\'
+    toml_ctrl = generate_cad_toml(project_name=weird_name)
+    parsed_ctrl = tomllib.loads(toml_ctrl)
+    assert parsed_ctrl["project"]["name"] == weird_name
+
+    # 2. Non-bare material profile names & keys
+    toml_prof = generate_cad_toml(
+        material_profiles={
+            "Bambu PLA+": {"tight": 0.12, "slip": 0.22, "loose": 0.36, "min.wall": 0.8},
+            "PETG.CF": {"tight": 0.15, "slip": 0.25, "loose": 0.40, "min_wall": 0.8},
+        }
+    )
+    parsed_prof = tomllib.loads(toml_prof)
+    assert parsed_prof["material"]["profiles"]["Bambu PLA+"]["min.wall"] == pytest.approx(0.8)
+    assert parsed_prof["material"]["profiles"]["PETG.CF"]["tight"] == pytest.approx(0.15)
+
+    # 3. Git env isolation in init_git and commit_all
+    ext_git_dir = tmp_path / "external_repo.git"
+    ext_work_tree = tmp_path / "external_work_tree"
+    ext_index = tmp_path / "external_index"
+    monkeypatch.setenv("GIT_DIR", str(ext_git_dir))
+    monkeypatch.setenv("GIT_WORK_TREE", str(ext_work_tree))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(ext_index))
+
+    factory = ProjectFactory(base_dir=tmp_path / "projects", fixtures_dir=_FIXTURES_DIR)
+    proj = factory.create_project(name="isolated_git", init_git=True)
+    assert (proj / ".git").is_dir()
+    assert not ext_git_dir.exists()
+    assert not ext_work_tree.exists()
+    assert not ext_index.exists()
+
+    (proj / "main.py").write_text("# updated\n", encoding="utf-8")
+    sha = factory.commit_all(proj, message="Second commit")
+    assert len(sha) == 40
+    assert not ext_git_dir.exists()
+    assert not ext_index.exists()

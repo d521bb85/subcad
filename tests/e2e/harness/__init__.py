@@ -13,6 +13,16 @@ from .cli import (
     assert_exit_code,
     resolve_subcad_bin,
 )
+from .desktop_bridge import (
+    DesktopBridge,
+    DesktopBridgeError,
+    DesktopBridgeTimeoutError,
+    DesktopProcessExitedError,
+    PlaywrightWebKitBridge,
+    is_playwright_available,
+    resolve_subcad_desktop_bin,
+    resolve_ui_socket_path,
+)
 from .project_gen import ProjectFactory, generate_cad_toml
 from .validators import (
     PngInfo,
@@ -40,6 +50,14 @@ __all__ = [
     "assert_envelope",
     "assert_exit_code",
     "resolve_subcad_bin",
+    "DesktopBridge",
+    "DesktopBridgeError",
+    "DesktopBridgeTimeoutError",
+    "DesktopProcessExitedError",
+    "PlaywrightWebKitBridge",
+    "is_playwright_available",
+    "resolve_subcad_desktop_bin",
+    "resolve_ui_socket_path",
     "ProjectFactory",
     "generate_cad_toml",
     "ValidationError",

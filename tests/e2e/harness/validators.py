@@ -594,7 +594,9 @@ def validate_scene_json(
             )
             if tag.get("normal") is not None:
                 _check_vec3(
-                    tag["normal"], f"scene.parts[{idx}].semantic_tags[{t_i}].normal"
+                    tag["normal"],
+                    f"scene.parts[{idx}].semantic_tags[{t_i}].normal",
+                    nonzero=True,
                 )
 
         if check_meshes:
@@ -989,6 +991,10 @@ def validate_png(
         elif ctype == b"IHDR":
             raise ValidationError(f"Duplicate PNG IHDR chunk in {p}")
         elif ctype == b"PLTE":
+            if color_type in (0, 4):
+                raise ValidationError(
+                    f"PNG PLTE chunk is forbidden for color_type={color_type} in {p}"
+                )
             if saw_plte:
                 raise ValidationError(f"Duplicate PNG PLTE chunk in {p}")
             if idat_chunks:
@@ -1052,6 +1058,23 @@ def validate_png(
         raise ValidationError(f"Corrupt PNG zlib IDAT stream in {p}: {exc}") from exc
 
     channels = _PNG_CHANNELS[color_type]
+    if interlace == 0:
+        row_bytes = (width * channels * bit_depth + 7) // 8
+        expected_raw_len = height * (1 + row_bytes)
+    else:
+        expected_raw_len = 0
+        for x0, y0, xstep, ystep in _ADAM7_PASSES:
+            sub_w = (width - x0 + xstep - 1) // xstep if width > x0 else 0
+            sub_h = (height - y0 + ystep - 1) // ystep if height > y0 else 0
+            if sub_w > 0 and sub_h > 0:
+                row_bytes = (sub_w * channels * bit_depth + 7) // 8
+                expected_raw_len += sub_h * (1 + row_bytes)
+    if len(raw) != expected_raw_len:
+        raise ValidationError(
+            f"Decompressed PNG stream size mismatch in {p}: "
+            f"expected {expected_raw_len} bytes for {width}x{height}, got {len(raw)}"
+        )
+
     pixels: list[tuple[int, int, int]] = [(0, 0, 0)] * (width * height)
 
     if interlace == 0:
@@ -1434,9 +1457,15 @@ def validate_3mf(
                             f"3MF component references missing sub-model {ext_path!r}"
                         )
                     if target_model not in models_by_path:
-                        _, _, sub_objs, sub_names = _parse_model_objects(
+                        _, sub_root, sub_objs, sub_names = _parse_model_objects(
                             zf.read(target_model), target_model
                         )
+                        sub_unit = sub_root.attrib.get("unit", "")
+                        if sub_unit != "millimeter":
+                            raise ValidationError(
+                                f"3MF sub-model {target_model} unit must be 'millimeter', "
+                                f"got {sub_unit!r} in {p}"
+                            )
                         models_by_path[target_model] = sub_objs
                         model_part_names.extend(sub_names)
                         total_vertices += sum(o["vertices"] for o in sub_objs.values())
@@ -2088,7 +2117,7 @@ def validate_comments_json(
     *,
     check_screenshots: bool = False,
 ) -> dict[str, Any]:
-    p = Path(path)
+    p = Path(path).resolve()
     if not p.is_file():
         raise ValidationError(f"comments.json file does not exist: {p}")
     try:

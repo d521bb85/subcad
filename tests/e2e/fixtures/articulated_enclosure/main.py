@@ -57,7 +57,7 @@ def build_base():
                 Circle(2.0)
             with BuildSketch(Plane(origin=(sx, sy, 8.0))):
                 Circle(2.4)
-            loft(mode=Mode.SUBTRACT)
+            loft(ruled=True, mode=Mode.SUBTRACT)
 
         # Teardrop horizontal cable hole through -Y front wall (centered at x=0, z=11.0, R=3.0)
         # Uses 43.8 deg peak (1.45*R) so overhang angle < 45 deg
@@ -106,7 +106,7 @@ def build_base():
 
         # Front linear-latch support shelf at x in [-14, 24], y=-30..-35.75, z=10.0..13.0 with 43 deg lower ramp
         with BuildSketch(Plane.XY.offset(4.0)):
-            Polygon([(-14.0, -30.2), (24.0, -30.2), (24.0, -30.0), (-14.0, -30.0)])
+            Polygon([(-14.0, -30.0), (24.0, -30.0), (24.0, -29.0), (-14.0, -29.0)])
         with BuildSketch(Plane.XY.offset(10.0)):
             Polygon([(-14.0, -35.75), (24.0, -35.75), (24.0, -30.0), (-14.0, -30.0)])
         loft()
@@ -191,7 +191,7 @@ def build_lid():
         tag_face(p.faces().sort_by(Axis.Z)[-1], "lid_top")
         tag_edge(p.edges().sort_by(Axis.Z)[-1], "lid_perimeter")
 
-        RevoluteJoint("lid_hinge", axis=Axis((0.0, 32.5, 22.0), (-1.0, 0.0, 0.0)), angular_range=(0.0, 110.0))
+        RigidJoint("lid_hinge", joint_location=Axis((0.0, 32.5, 22.0), (-1.0, 0.0, 0.0)).location)
 
     return p.part
 
@@ -203,7 +203,7 @@ def build_latch():
         with Locations((0.0, -33.5, 13.0)):
             Box(20.0, 4.0, 5.0, align=(Align.CENTER, Align.CENTER, Align.MIN))
         tag_face(p.faces().filter_by(Axis.Y).sort_by(Axis.Y)[0], "latch_grip")
-        LinearJoint("latch_slide", axis=Axis((0.0, -33.5, 15.5), (1.0, 0.0, 0.0)), linear_range=(0.0, 10.0))
+        RigidJoint("latch_slide", joint_location=Location((0.0, -33.5, 15.5)))
     return p.part
 
 

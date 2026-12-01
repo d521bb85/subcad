@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -18,9 +20,61 @@ def build_box():
 '''
 
 
+_TOML_ESCAPES = {
+    "\\": "\\\\",
+    '"': '\\"',
+    "\b": "\\b",
+    "\t": "\\t",
+    "\n": "\\n",
+    "\f": "\\f",
+    "\r": "\\r",
+}
+_TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_GIT_LOCAL_ENV_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_NAMESPACE",
+    }
+)
+
+
+def _clean_git_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _GIT_LOCAL_ENV_VARS}
+
+
 def _toml_quote(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
+    out: list[str] = ['"']
+    for ch in value:
+        if ch in _TOML_ESCAPES:
+            out.append(_TOML_ESCAPES[ch])
+        else:
+            code = ord(ch)
+            if code < 0x20 or code == 0x7F:
+                out.append(f"\\u{code:04X}")
+            else:
+                out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _toml_key_segment(name: str) -> str:
+    if _TOML_BARE_KEY_RE.match(name):
+        return name
+    return _toml_quote(name)
 
 
 def _toml_value(value: Any) -> str:
@@ -85,9 +139,9 @@ def generate_cad_toml(
     ]
 
     for mat_name, mat_cfg in profiles.items():
-        lines.append(f"[material.profiles.{mat_name}]")
+        lines.append(f"[material.profiles.{_toml_key_segment(mat_name)}]")
         for k, v in mat_cfg.items():
-            lines.append(f"{k} = {_toml_value(float(v))}")
+            lines.append(f"{_toml_key_segment(k)} = {_toml_value(float(v))}")
         lines.append("")
 
     lines.extend(
@@ -207,6 +261,7 @@ class ProjectFactory:
     def init_git(self, project_dir: Path, message: str = "Initial commit") -> Path:
         """Initialize a local git repository with non-interactive identity and no GPG signing."""
         proj = Path(project_dir).resolve()
+        git_env = _clean_git_env()
         gitignore = proj / ".gitignore"
         if not gitignore.exists():
             gitignore.write_text(
@@ -217,6 +272,7 @@ class ProjectFactory:
         res = subprocess.run(
             ["git", "init", "-b", "main"],
             cwd=str(proj),
+            env=git_env,
             capture_output=True,
             text=True,
         )
@@ -224,6 +280,7 @@ class ProjectFactory:
             subprocess.run(
                 ["git", "init"],
                 cwd=str(proj),
+                env=git_env,
                 check=True,
                 capture_output=True,
                 text=True,
@@ -237,6 +294,7 @@ class ProjectFactory:
             subprocess.run(
                 ["git", "config", "--local", key, val],
                 cwd=str(proj),
+                env=git_env,
                 check=True,
                 capture_output=True,
                 text=True,
@@ -248,9 +306,11 @@ class ProjectFactory:
     def commit_all(self, project_dir: Path, message: str = "Update") -> str:
         """Stage all files and commit, returning the resulting commit SHA."""
         proj = Path(project_dir).resolve()
+        git_env = _clean_git_env()
         subprocess.run(
             ["git", "add", "-A"],
             cwd=str(proj),
+            env=git_env,
             check=True,
             capture_output=True,
             text=True,
@@ -258,6 +318,7 @@ class ProjectFactory:
         subprocess.run(
             ["git", "commit", "--allow-empty", "-m", message],
             cwd=str(proj),
+            env=git_env,
             check=True,
             capture_output=True,
             text=True,
@@ -265,6 +326,7 @@ class ProjectFactory:
         sha_proc = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             cwd=str(proj),
+            env=git_env,
             check=True,
             capture_output=True,
             text=True,
